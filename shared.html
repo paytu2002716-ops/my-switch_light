@@ -1,0 +1,290 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Shared Light Switch</title>
+    <!-- Load Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Load Font Awesome Icons -->
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0-beta3/css/all.min.css">
+    <style>
+        /* Custom glow effect using CSS filter for the 'on' state */
+        .light-glow {
+            filter: drop-shadow(0 0 100px rgba(253, 230, 138, 0.8)); /* Yellow glow */
+            transition: filter 0.3s ease-in-out;
+        }
+
+        /* Base styling for the container to center content */
+        body {
+            font-family: 'Inter', sans-serif;
+            transition: background-color 0.5s;
+        }
+
+        .dark-theme {
+            background-color: #1f2937; /* Dark Gray 800 */
+        }
+
+        .light-theme {
+            background-color: #f3f4f6; /* Light Gray 100 */
+        }
+    </style>
+</head>
+<!-- Body uses Flexbox to center the content card -->
+<body class="dark-theme h-screen flex items-center justify-center transition-colors duration-500">
+
+    <!-- Custom alert box for errors/info -->
+    <div id="custom-alert" class="hidden fixed top-4 right-4 p-4 rounded-lg shadow-xl z-50 text-white transition-opacity duration-300"></div>
+
+    <!-- Card uses w-[90%] for fluid width, constrained by max-w, and flex-col for stacking -->
+    <div class="p-6 sm:p-10 max-w-xs sm:max-w-md w-[90%] bg-gray-800 dark-theme-card rounded-xl shadow-2xl flex flex-col items-center transition-colors duration-500">
+        <h1 id="status-text" class="text-xl font-semibold mb-8 text-gray-400 transition-colors duration-500 text-center">Connecting to Shared State...</h1>
+
+        <!-- Light Bulb Icon - Sizing is responsive -->
+        <i id="light-bulb" class="far fa-lightbulb text-gray-600 text-8xl sm:text-[10rem] transition-all duration-500"></i>
+        
+
+        <!-- Toggle Button - Uses w-full for fluidity inside the card -->
+        <button id="toggle-button"
+                class="mt-12 w-full py-3 px-6 bg-gray-600 text-white font-bold rounded-lg shadow-md hover:shadow-lg transition-all duration-300 transform hover:scale-[1.02] active:scale-[0.98] focus:outline-none focus:ring-4 focus:ring-gray-700/50 disabled:opacity-50"
+                disabled>
+            Loading...
+        </button>
+    </div>
+
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, signInWithCustomToken } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, doc, setDoc, onSnapshot } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+        
+        // --- Firebase Globals and Setup ---
+        
+        let db;
+        let auth;
+        let isLightOn = false; // Local state syncs with the database
+        
+        // --- NOTE: These variables are for the collaborative environment and will be null/undefined when deployed externally. ---
+        const providedFirebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : null;
+        const providedAuthToken = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : null;
+        const providedAppId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+
+        // =========================================================================================
+        // !!! STEP 2: PASTE YOUR FIREBASE CONFIG HERE !!!
+        // Replace 'null' with the object you copied from the Firebase console (Step 1).
+        // Example: { apiKey: "AIzaSy...", authDomain: "...", projectId: "...", ... }
+        const YOUR_FIREBASE_CONFIG = {
+  apiKey: "AIzaSyDb3YvjH_1YbGIh-pcbVj4mM62-UuRsDj0",
+  authDomain: "webchat-1d911.firebaseapp.com",
+  databaseURL: "https://YOUR_PROJECT.firebaseio.com",
+  projectId: "webchat-1d911",
+  storageBucket: "webchat-1d911.firebasestorage.app",
+  messagingSenderId: "335142454523",
+  appId: "APP_ID"
+}; 
+        // =========================================================================================
+
+        // Prioritize the environment config if available (for this canvas), otherwise use the user-provided config.
+        const firebaseConfig = providedFirebaseConfig || YOUR_FIREBASE_CONFIG; 
+        
+        // Firestore path configuration
+        const COLLECTION_NAME = 'light_state';
+        const DOCUMENT_ID = 'main_light';
+        
+        // Determine the root path based on environment
+        // The path is simplified to [COLLECTION_NAME, DOCUMENT_ID] for external hosting.
+        const baseDocPath = providedFirebaseConfig ? 
+            ['artifacts', providedAppId, 'public', 'data', COLLECTION_NAME, DOCUMENT_ID] :
+            [COLLECTION_NAME, DOCUMENT_ID];
+
+        // --- Element References ---
+        const body = document.body;
+        const bulb = document.getElementById('light-bulb');
+        const button = document.getElementById('toggle-button');
+        const statusText = document.getElementById('status-text');
+
+        // --- Configuration Classes ---
+        const classes = {
+            bulbOff: 'far fa-lightbulb text-gray-600',
+            bulbOn: 'fas fa-lightbulb text-yellow-400 light-glow',
+            themeOff: 'dark-theme',
+            themeOn: 'light-theme',
+            buttonOff: 'bg-gray-600 focus:ring-gray-700/50',
+            buttonOn: 'bg-yellow-500 hover:bg-yellow-600 focus:ring-yellow-500/50',
+        };
+
+        // --- Utility Functions ---
+
+        /**
+         * Custom alert function (replaces forbidden window.alert)
+         */
+        function alertMessage(message, type = 'info') {
+            let alertBox = document.getElementById('custom-alert');
+            alertBox.textContent = message;
+            alertBox.classList.remove('hidden', 'bg-red-500', 'bg-blue-500', 'bg-yellow-500');
+            
+            if (type === 'error') {
+                alertBox.classList.add('bg-red-500');
+            } else if (type === 'warn') {
+                 alertBox.classList.add('bg-yellow-500');
+            } else {
+                alertBox.classList.add('bg-blue-500');
+            }
+
+            setTimeout(() => {
+                alertBox.classList.add('hidden');
+            }, 5000);
+        }
+
+        /**
+         * Returns the Firestore Document Reference for the shared light state.
+         */
+        function getLightDocRef() {
+            if (!db) return null;
+            // The doc path is built from the baseDocPath array
+            return doc(db, ...baseDocPath);
+        }
+
+        // --- Core Logic Functions ---
+
+        /**
+         * Updates the UI based on the new light state from the server.
+         * @param {boolean} isOn - The current state of the light.
+         */
+        function updateUI(isOn) {
+            // Base classes for the bulb's responsive size
+            const bulbSizeClasses = 'text-8xl sm:text-[10rem] transition-all duration-500';
+
+            // 1. Update Bulb, Body Theme, and Status Text
+            if (isOn) {
+                // ON state
+                bulb.className = `${bulbSizeClasses} ${classes.bulbOn}`;
+                body.classList.remove(classes.themeOff);
+                body.classList.add(classes.themeOn);
+                statusText.textContent = 'The Light is ON (Shared)';
+                statusText.classList.remove('text-gray-400');
+                statusText.classList.add('text-yellow-600');
+            } else {
+                // OFF state
+                bulb.className = `${bulbSizeClasses} ${classes.bulbOff}`;
+                body.classList.remove(classes.themeOn);
+                body.classList.add(classes.themeOff);
+                statusText.textContent = 'The Light is OFF (Shared)';
+                statusText.classList.remove('text-yellow-600');
+                statusText.classList.add('text-gray-400');
+            }
+            
+            // 2. Update Button Text and Style
+            button.textContent = isOn ? 'Turn Off' : 'Turn On';
+            const [addClass, removeClass] = isOn 
+                ? [classes.buttonOn.split(' '), classes.buttonOff.split(' ')]
+                : [classes.buttonOff.split(' '), classes.buttonOn.split(' ')];
+
+            button.classList.remove(...removeClass);
+            button.classList.add(...addClass);
+
+            // 3. Update local state to reflect server state
+            isLightOn = isOn;
+            button.disabled = false; // Ensure button is active after sync
+        }
+
+        /**
+         * Handles the button click by writing the new state to Firestore.
+         */
+        async function handleToggleClick() {
+            if (!db) {
+                console.warn("Database not initialized. Please wait.");
+                alertMessage("Connection not ready. Please wait a moment or refresh.", 'info');
+                return;
+            }
+            
+            // Disable button to prevent rapid, sequential writes
+            button.disabled = true;
+
+            try {
+                const lightDocRef = getLightDocRef();
+                // Calculate the new state (the inverse of the currently synced state)
+                const newState = !isLightOn;
+
+                // Write the new state to Firestore. The UI updates via the listener.
+                await setDoc(lightDocRef, { isOn: newState }, { merge: true });
+
+            } catch (error) {
+                console.error("Error toggling light state:", error);
+                alertMessage("Could not update the light state due to a server error. Check your config!", 'error');
+                button.disabled = false; // Re-enable on failure
+            }
+        }
+
+        /**
+         * Sets up the real-time listener to sync the UI with the database.
+         */
+        function setupRealtimeListener() {
+            const lightDocRef = getLightDocRef();
+            if (!lightDocRef) return;
+
+            // Use onSnapshot to listen for real-time changes
+            onSnapshot(lightDocRef, (docSnap) => {
+                if (docSnap.exists()) {
+                    // Document exists, update UI based on its state
+                    const data = docSnap.data();
+                    updateUI(!!data.isOn);
+                } else {
+                    // Document doesn't exist yet, initialize it to OFF
+                    console.log("Light document not found, initializing to OFF.");
+                    // Initialize document and then update the UI to OFF
+                    setDoc(lightDocRef, { isOn: false }, { merge: true }).catch(e => console.error("Error initializing light state:", e));
+                    updateUI(false);
+                }
+            }, (error) => {
+                console.error("Error listening to light state:", error);
+                statusText.textContent = "Error: Lost server connection.";
+                button.disabled = true;
+            });
+        }
+
+        /**
+         * Initializes Firebase and starts the real-time listener.
+         */
+        async function initFirebase() {
+            if (!firebaseConfig) {
+                // If config is missing, inform the user that the shared feature is disabled.
+                statusText.textContent = "WARN: Shared feature disabled (Missing Firebase Config).";
+                button.textContent = "Light Disabled";
+                button.disabled = true;
+                alertMessage("To enable sharing, you must replace the 'YOUR_FIREBASE_CONFIG = null' placeholder with your own Firebase keys.", 'warn');
+                return;
+            }
+
+            try {
+                const app = initializeApp(firebaseConfig);
+                db = getFirestore(app);
+                auth = getAuth(app);
+
+                // For external hosting, rely on Anonymous Sign-In.
+                if (providedAuthToken) {
+                    await signInWithCustomToken(auth, providedAuthToken);
+                } else {
+                    await signInAnonymously(auth);
+                }
+                
+                // Attach the click handler after authentication is complete
+                button.addEventListener('click', handleToggleClick);
+
+                // Start listening for real-time updates
+                setupRealtimeListener();
+                
+            } catch (error) {
+                console.error("Firebase Initialization or Authentication failed:", error);
+                // Update UI to reflect the failure
+                statusText.textContent = "Error: Cannot connect to server. Check console.";
+                button.textContent = "Connection Failed";
+                button.disabled = true;
+                alertMessage("Critical error initializing Firebase. See console for details.", 'error');
+            }
+        }
+
+        // Start initialization when the window loads
+        window.onload = initFirebase;
+    </script>
+</body>
+</html>
